@@ -31,17 +31,33 @@
 
   <!-- 2. 控制区 -->
   <section class="card">
-    <h2>2. 逐拍控制</h2>
+    <h2>2. 逐拍控制（调额 / 加请求 / 暂停 / 恢复 / 推进按本轮点击顺序生效）</h2>
     <div class="row wrap">
       <button id="btn-tick" class="primary big">推进一拍 ▶</button>
       <button id="btn-pause">暂停编码器指令流</button>
       <button id="btn-resume">恢复编码器指令流</button>
       <label>调整每拍额度
-        <input id="budget-adjust" type="number" min="1" style="width:6em">
+        <input id="budget-adjust" type="number" min="1" style="width:6em" placeholder="当前">
       </label>
       <button id="btn-budget">应用额度</button>
     </div>
     <div id="encoder-status" class="status-pill">编码器流：未知</div>
+
+    <!-- 当前轮次的权威状态：只接受序号更新、轮次匹配的回包，倒序/旧轮回包不能改回旧值 -->
+    <div class="round-bar" id="round-bar">
+      <span class="rb-item" id="round-pill">本轮：未开始（请先初始化或载入样例）</span>
+      <span class="rb-item" id="budget-pill">当前已知额度：—</span>
+      <span class="rb-item" id="seq-pill">已应用点击序号：—</span>
+    </div>
+    <div id="tick-status" class="tick-status">尚未推进任何拍</div>
+
+    <div class="ledger-head">
+      <strong>本轮点击顺序与回包状态</strong>
+      <span class="hint">序号 = 点击顺序；“等候回包”表示请求已发出、回包未到，期间仍可继续点击其它按钮。</span>
+    </div>
+    <ol id="action-ledger" class="action-ledger" aria-live="polite">
+      <li class="ledger-empty">还没有动作</li>
+    </ol>
   </section>
 
   <!-- 3. 加入请求 -->
@@ -113,6 +129,8 @@
     <pre id="decode-out" class="mono small"></pre>
   </section>
 </main>
+
+<div id="toast-host" aria-live="assertive"></div>
 
 <script src="/static/app.js"></script>
 </body>

@@ -1,0 +1,13 @@
+{
+  "name": "qpack-lab-jsdom-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "QPACK 演练页并发/回包顺序的 jsdom 页面演练（仅开发核对用，应用本身无 Node 依赖）",
+  "scripts": {
+    "harness": "node harness.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.3"
+  }
+}

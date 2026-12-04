@@ -20,6 +20,8 @@
 | 表项到齐后继续解码 | `feed_encoder()` 返回解除阻塞的流 ID，`resume_header()` 恢复，**每条流只交付一次** |
 | 解码器反馈送回编码器 | Section Acknowledgement / Insert Count Increment 字节进解码器流，占后续拍额度，`feed_decoder()` 回送 |
 | 各流交付拍 + 每拍实发字节 | 历史表逐拍展示：额度、实发、分流字节、本拍交付、仍在等待 |
+| 点击顺序即生效顺序 | 五类动作带 `cid/round/seq`，服务端按 `(轮次, 页面, 序号)` 放行；两拍间调额/暂停，前拍用旧设置、后拍用新设置 |
+| 回包倒序 / 重开旧包作废 | 前端按 `round_no + last_seq` 版本闸门渲染，晚到的旧序号/旧轮回包一律不覆盖画面；重开后才到的旧轮请求服务端返回 409 且不改新会话；本轮动作台账逐条显示「等候回包 / 已完成 / 旧轮作废 / 失败」 |
 | 阻塞复现样例 | “载入阻塞复现样例”一键编排；`examples/reproduce_blocking.py` 可脚本复现 |
 | Docker Compose 启动 | `docker compose up --build`，访问 http://localhost:8000 |
 
@@ -60,9 +62,23 @@ python3 -m flask --app app.server run --host 0.0.0.0 --port 8000
 
 ```bash
 PYTHONPATH=. python3 tests/test_engine.py      # 10 项：阻塞/恢复/额度/反馈/上限回退/分片
-PYTHONPATH=. python3 tests/test_inspector.py   # 4 项：三类 QPACK 字节解析
+PYTHONPATH=. python3 tests/test_inspector.py   # 6 项：三类 QPACK 字节解析
+PYTHONPATH=. python3 tests/test_server.py      # 6 项：轮次/序号排序/旧轮 409/旧协议兼容
 PYTHONPATH=. python3 examples/reproduce_blocking.py  # 端到端阻塞复现脚本
+# 起服务后核对“两拍间调额 + 重开旧请求迟到”：
+PYTHONPATH=. python3 -m flask --app app.server run --host 127.0.0.1 --port 8000 &
+python3 examples/verify_round_race.py http://127.0.0.1:8000
 ```
+
+页面级的“回包倒序 / 旧回包迟到 / 拍状态等候-完成”演练（jsdom 驱动真实
+`index.html` + `app.js` + 本服务，可人为挂起并乱序释放回包，38 项断言）：
+
+```bash
+cd tests/e2e_jsdom && npm install jsdom@24 && node harness.mjs
+# 需先在仓库根目录启动上述 Flask 服务；可用 QPACK_BASE_URL 指向其它地址
+```
+
+脚本与实测记录见 [`FIX_REPORT.md`](FIX_REPORT.md)。
 
 ## 页面操作：手工复现一次阻塞
 
@@ -78,35 +94,54 @@ PYTHONPATH=. python3 examples/reproduce_blocking.py  # 端到端阻塞复现脚�
 
 | 方法/路径 | 作用 |
 | --- | --- |
-| `POST /api/session` `{max_blocked, budget}` | 初始化会话 |
-| `GET  /api/state` | 全量状态 |
+| `POST /api/session` `{max_blocked, budget}` | 初始化会话并开启新轮次，返回含 `round_no/round_id/last_seq` 的全量状态 |
+| `GET  /api/state` | 全量状态（含 `round_no/round_id/last_seq`） |
 | `POST /api/tick` | 推进一拍，返回本拍记录与新状态 |
 | `POST /api/request` `{path, method?, headers?}` | 两拍之间加入请求（headers 支持数组或 `name: value` 多行文本） |
 | `POST /api/encoder/pause` / `/resume` | 暂停/恢复编码器指令流 |
 | `POST /api/budget` `{budget}` | 运行中调整每拍额度 |
-| `POST /api/sample/blocking` | 一键载入阻塞复现样例 |
+| `POST /api/sample/blocking` | 一键载入阻塞复现样例（同样开启新轮次） |
 | `GET  /api/decode?kind=header|encoder|decoder&hex=...` | QPACK 字节解析 |
+
+五类动作的 POST body 可带可选并发字段 `cid`（页面实例 id）、`round`
+（当前轮次 `round_id`）、`seq`（本页本轮点击序号，从 1 递增）：
+
+* 服务端按 `(round, cid)` 的 `seq` 顺序放行——同一页的点击顺序就是
+  服务端生效顺序；响应状态里的 `last_seq` 等于该动作序号。
+* `round` 与当前会话不一致时返回 `409 {"stale_round": true, ...}` 且不修改
+  新会话（重开后才到的旧轮请求作废）。
+* 不带这三个字段的调用保持旧行为（立即执行），既有脚本与自测不受影响。
 
 ## 目录结构
 
 ```
 app/
-  engine.py          # 模拟引擎：会话、入队、逐拍调度、阻塞/恢复、反馈闭环
+  engine.py          # 模拟引擎：会话、入队、逐拍调度、阻塞/恢复、反馈闭环；SimState 带轮次/序号
   qpack_inspect.py   # 展示用 QPACK 字节解析（无 Huffman 解码，只标注）
-  server.py          # Flask 路由
+  server.py          # Flask 路由：轮次签发、(round,cid,seq) 顺序闸门、旧轮 409
   templates/index.html
   static/app.js, style.css
-tests/               # 14 项自测
+tests/               # 22 项自测：engine 10 + inspector 6 + server 协议 6
 examples/reproduce_blocking.py
+examples/verify_round_race.py  # 活服务核对：两拍间调额 / 并发乱序 / 旧轮请求迟到
+FIX_REPORT.md        # 本次并发修复的内容、实测结果与待补项
 Dockerfile, docker-compose.yml, requirements.txt
 ```
 
 ## 已知边界 / 待补项
 
 - 单进程内存态、单会话：刷新/多用户共享同一状态；后续可加 session 隔离或持久化。
+  序号闸门按 `(轮次, 页面 cid)` 隔离，多标签页不会互相卡死，但跨标签页对同一
+  会话的动作仍共享同一状态、不保证跨页点击顺序（题目范围是“同一页内”）。
 - 调度策略是固定的全局流顺序，未实现优先级帧、流级流量窗口；目标是教学可解释，不是真实网卡调度。
 - 解析器不做 Huffman 解压，字符串以 hex + 长度标注（教学定位，避免再造一个完整解码器）。
 - 动态表容量固定 4096 字节（`engine.TABLE_CAPACITY`），暂未在开场表单暴露。
 - 未模拟连接关闭、`cancel_stream` 的 UI 入口（引擎依赖的 pylsqpack 已提供该原语，接线即可）。
-- 沙箱环境无 Docker daemon，Dockerfile 已用等价的 flask 启动命令在本地验证；
-  首次 `docker compose build` 需能访问 PyPI 拉取 manylinux wheel。
+- 序号闸门对“客户端在请求发出前失败造成的序号缺口”有 5 秒等待后尽力放行的兜底；
+  正常点击相邻请求毫秒级到达，不受影响。
+- 开发沙箱无 Docker CLI / daemon（也不允许 user namespace），未能在沙箱内执行
+  `docker compose up`；已用与 Dockerfile 完全相同的启动命令
+  （`python -m flask --app app.server run --host 0.0.0.0 --port 8000`）
+  起服务，并用 `examples/verify_round_race.py` 与 jsdom 页面演练完成实测
+  （详见 `FIX_REPORT.md`）。首次 `docker compose build` 需能访问 PyPI 拉取
+  manylinux wheel；compose 文件与 Dockerfile 本次未改。

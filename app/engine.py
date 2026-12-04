@@ -89,6 +89,12 @@ class SimState:
     encoder_paused: bool = False
     encoder: Any = None
     decoder: Any = None
+    # 会话轮次：每次“初始化 / 载入样例”开启一个新轮次。
+    # round_no 进程内单调递增，round_id 为唯一标识；
+    # last_seq 记录本轮到目前为止已按点击序号应用的最后一个动作序号。
+    round_no: int = 1
+    round_id: str = "round-1"
+    last_seq: int = 0
     # stream_id -> RequestStream
     streams: dict[int, RequestStream] = field(default_factory=dict)
     # 每条流的待发 Chunk 队列（请求流 id / ENCODER_STREAM_ID / DECODER_STREAM_ID）
@@ -113,6 +119,9 @@ class SimState:
             "budget": self.budget,
             "tick": self.tick,
             "encoder_paused": self.encoder_paused,
+            "round_no": self.round_no,
+            "round_id": self.round_id,
+            "last_seq": self.last_seq,
             "streams": [s.to_dict() for s in sorted(self.streams.values(), key=lambda x: x.stream_id)],
             "blocked": sorted(self.blocked),
             "next_stream_id": self.next_stream_id,
